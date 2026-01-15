@@ -53,8 +53,18 @@ import http from 'http';
 import cors from 'cors';
 import { promises as fsPromises } from 'fs';
 import { spawn } from 'child_process';
-import pty from 'node-pty';
 import fetch from 'node-fetch';
+
+// PTY is optional - may not be available in some environments (e.g., Railway containers)
+let pty = null;
+let ptyAvailable = false;
+try {
+    pty = (await import('node-pty')).default;
+    ptyAvailable = true;
+    console.log('✅ PTY support enabled');
+} catch (e) {
+    console.log('⚠️ PTY not available - terminal feature will be limited:', e.message);
+}
 import mime from 'mime-types';
 
 import { getProjects, getSessions, getSessionMessages, renameProject, deleteSession, deleteProject, addProjectManually, extractProjectDirectory, clearProjectDirectoryCache } from './projects.js';
@@ -231,6 +241,15 @@ app.get('/health', (req, res) => {
   res.json({
     status: 'ok',
     timestamp: new Date().toISOString()
+  });
+});
+
+// Also expose at /api/health for Railway health checks
+app.get('/api/health', (req, res) => {
+  res.json({
+    status: 'ok',
+    timestamp: new Date().toISOString(),
+    environment: process.env.NODE_ENV || 'development'
   });
 });
 
@@ -1022,6 +1041,19 @@ function handleShellConnection(ws) {
                     const termCols = data.cols || 80;
                     const termRows = data.rows || 24;
                     console.log('📐 Using terminal dimensions:', termCols, 'x', termRows);
+
+                    // Check if PTY is available
+                    if (!ptyAvailable) {
+                        console.log('⚠️ PTY not available, cannot spawn shell');
+                        ws.send(JSON.stringify({
+                            type: 'shell_output',
+                            data: '\r\n⚠️ Interactive terminal is not available in this environment.\r\n' +
+                                  'Use the Chat interface to interact with Claude instead.\r\n' +
+                                  'The chat supports all Claude Code features including file operations and git commands.\r\n\r\n'
+                        }));
+                        ws.send(JSON.stringify({ type: 'shell_exit', code: 1 }));
+                        return;
+                    }
 
                     shellProcess = pty.spawn(shell, shellArgs, {
                         name: 'xterm-256color',
